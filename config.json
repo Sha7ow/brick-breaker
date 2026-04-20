@@ -1,0 +1,40 @@
+{
+    "window": {
+        "width": 1000,
+        "height": 600,
+        "title": "Brick Breaker"
+    },
+    "game": {
+        "game_area_width": 800,
+        "lives": 3,
+        "ball_speed_x": 5,
+        "ball_speed_y": 5,
+        "ball_radius": 8
+    },
+    "paddle": {
+        "width": 100,
+        "height": 20,
+        "speed": 8,
+        "y_offset": 50
+    },
+    "bricks": {
+        "rows": 5,
+        "cols": 10,
+        "width": 65,
+        "height": 25,
+        "spacing": 6,
+        "start_x": 30,
+        "start_y": 80,
+        "special_chance": 30
+    },
+    "scoring": {
+        "normal": 10,
+        "special_base": 100,
+        "time_factor_decay": 60,
+        "min_time_factor": 0.3
+    },
+    "leaderboard": {
+        "max_entries": 8,
+        "file_name": "leaderboard.dat"
+    }
+}
