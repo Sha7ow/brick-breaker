@@ -2,21 +2,18 @@
 #define PADDLE_H
 
 #include "raylib.h"
-#include "GameObject.h"
 
-class Paddle : public GameObject {
+class Paddle {
 private:
     Rectangle rect;
     float speed;
     Color color;
 
 public:
+    Paddle() : rect{0, 0, 100, 20}, speed(8), color(BLUE) {}
     Paddle(float x, float y, float width, float height, float sp, Color col);
-    
     void Update(int screenWidth);
-    void Update() override { }  // 多态需要，但实际用带参数的版本
-    void Draw() const override;
-    
+    void Draw() const;
     Rectangle GetRect() const { return rect; }
     float GetSpeed() const { return speed; }
     void SetRect(Rectangle r) { rect = r; }

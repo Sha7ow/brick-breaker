@@ -4,32 +4,47 @@
 #include <cstdlib>
 #include <ctime>
 #include <algorithm>
+#include <cstring>
+#include <chrono>
+#include <thread>
+#include <iostream>
 
 Game::Game() : leaderboard(8) {
     srand(time(NULL));
     screenWidth = 1000;
     screenHeight = 600;
     gameAreaWidth = 800;
+    
+    isLoading = false;
+    loadCompleted = false;
+    loadingStartTime = 0;
+    loadCompleteTime = 0;
+    
     InitWindow(screenWidth, screenHeight, "Brick Breaker");
     SetTargetFPS(60);
     InitGame();
 }
 
-Game::~Game() { CloseWindow(); }
+Game::~Game() {
+    CloseWindow();
+}
 
 void Game::InitGame() {
-    state = STATE_PLAYING;
-    lives = 3;
-    score = 0;
+    state = STATE_MENU;
+    twoPlayerMode = false;
+    lives1 = 3;
+    lives2 = 3;
+    score1 = 0;
+    score2 = 0;
     gameStartTime = GetTime();
     playerName = "";
     finalScore = 0;
     powerUpManager.Clear();
     
-    // 创建初始球
     balls.clear();
     balls.push_back(Ball(Vector2{(float)gameAreaWidth/2, (float)screenHeight/2}, Vector2{5, 5}, 8, RED));
-    paddle = Paddle(gameAreaWidth/2 - 50, screenHeight - 50, 100, 20, 8, BLUE);
+    paddle1 = Paddle(50, screenHeight - 50, 100, 20, 8, BLUE);
+    paddle2 = Paddle(gameAreaWidth - 150, screenHeight - 50, 100, 20, 8, ORANGE);
     CreateBricks();
 }
 
@@ -37,6 +52,7 @@ void Game::CreateBricks() {
     bricks.clear();
     int brickWidth = 65, brickHeight = 25, spacing = 6, startX = 30, startY = 80;
     Color colors[] = {RED, ORANGE, YELLOW, GREEN, BLUE};
+    
     for (int row = 0; row < 5; row++) {
         for (int col = 0; col < 10; col++) {
             float x = startX + col * (brickWidth + spacing);
@@ -64,21 +80,36 @@ void Game::ApplyPowerUpEffects() {
             ball.SetVelocity(vel);
         }
     }
+}
+
+void Game::StartAsyncLoad() {
+    if (isLoading) return;
     
-    float sizeMul = powerUpManager.GetEffectValue(POWERUP_EXTEND_PADDLE);
-    Rectangle rect = paddle.GetRect();
-    float originalWidth = 100;
-    float newWidth = originalWidth * sizeMul;
-    if (fabs(rect.width - newWidth) > 1) {
-        float centerX = rect.x + rect.width/2;
-        paddle = Paddle(centerX - newWidth/2, rect.y, newWidth, rect.height, 8, BLUE);
+    isLoading = true;
+    loadCompleted = false;
+    loadingStartTime = GetTime();
+    
+    loadFuture = std::async(std::launch::async, [this]() {
+        std::this_thread::sleep_for(std::chrono::seconds(3));
+        std::lock_guard<std::mutex> lock(loadMutex);
+        loadCompleted = true;
+        return;
+    });
+}
+
+void Game::UpdateLoading() {
+    if (!isLoading) return;
+    
+    if (loadFuture.valid() && 
+        loadFuture.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+        isLoading = false;
+        loadCompleteTime = GetTime();
     }
 }
 
 void Game::CheckCollisions() {
-    Rectangle paddleRect = paddle.GetRect();
-    
-    // 标记掉落的球
+    Rectangle rect1 = paddle1.GetRect();
+    Rectangle rect2 = paddle2.GetRect();
     std::vector<int> ballsToRemove;
     
     for (int i = 0; i < (int)balls.size(); i++) {
@@ -86,9 +117,8 @@ void Game::CheckCollisions() {
         ball.CheckBoundaryCollision(gameAreaWidth, screenHeight);
         Vector2 ballPos = ball.GetPosition();
         
-        // 挡板碰撞
-        if (CheckCollisionCircleRec(ballPos, ball.GetRadius(), paddleRect)) {
-            float offset = (ballPos.x - (paddleRect.x + paddleRect.width/2)) / (paddleRect.width/2);
+        if (CheckCollisionCircleRec(ballPos, ball.GetRadius(), rect1)) {
+            float offset = (ballPos.x - (rect1.x + rect1.width/2)) / (rect1.width/2);
             if (offset > 1) offset = 1;
             if (offset < -1) offset = -1;
             Vector2 vel = ball.GetVelocity();
@@ -97,10 +127,23 @@ void Game::CheckCollisions() {
             ball.SetVelocity(vel);
         }
         
-        // 砖块碰撞
+        if (CheckCollisionCircleRec(ballPos, ball.GetRadius(), rect2)) {
+            float offset = (ballPos.x - (rect2.x + rect2.width/2)) / (rect2.width/2);
+            if (offset > 1) offset = 1;
+            if (offset < -1) offset = -1;
+            Vector2 vel = ball.GetVelocity();
+            vel.x = offset * 5;
+            vel.y = -fabs(vel.y);
+            ball.SetVelocity(vel);
+        }
+        
         for (auto& brick : bricks) {
             if (brick.CheckCollision(ballPos, ball.GetRadius())) {
-                score += brick.GetScoreValue();
+                if (ball.GetVelocity().y > 0) {
+                    score1 += brick.GetScoreValue();
+                } else {
+                    score2 += brick.GetScoreValue();
+                }
                 Rectangle brickRect = brick.GetRect();
                 SpawnPowerUp(brickRect.x + brickRect.width/2, brickRect.y + brickRect.height/2);
                 Vector2 vel = ball.GetVelocity();
@@ -110,38 +153,32 @@ void Game::CheckCollisions() {
             }
         }
         
-        // 检测掉落（超出屏幕底部）
         if (ball.GetPosition().y > screenHeight) {
             ballsToRemove.push_back(i);
+            if (ball.GetPosition().x < gameAreaWidth/2) lives1--;
+            else lives2--;
         }
     }
     
-    // 移除掉落的球（从后往前删，避免索引问题）
     for (int i = (int)ballsToRemove.size() - 1; i >= 0; i--) {
-        int idx = ballsToRemove[i];
-        balls.erase(balls.begin() + idx);
+        balls.erase(balls.begin() + ballsToRemove[i]);
     }
     
-    // 如果没有球了，处理复活
+    if (lives1 <= 0 || lives2 <= 0) {
+        state = STATE_GAME_OVER;
+        finalScore = (score1 > score2) ? score1 : score2;
+        return;
+    }
+    
     if (balls.empty()) {
-        lives--;
-        if (lives <= 0) {
-            // 游戏结束
-            finalScore = score;
-            state = leaderboard.IsHighScore(finalScore) ? STATE_ENTER_NAME : STATE_GAME_OVER;
-        } else {
-            // 复活：重置一个球在中间
-            balls.push_back(Ball(Vector2{(float)gameAreaWidth/2, (float)screenHeight/2}, Vector2{5, 5}, 8, RED));
-            // 重置挡板位置
-            paddle = Paddle(gameAreaWidth/2 - 50, screenHeight - 50, 100, 20, 8, BLUE);
-            // 清除所有道具效果（可选，让复活后没有道具效果）
-            // powerUpManager.ClearAllEffects();
-        }
+        balls.push_back(Ball(Vector2{(float)gameAreaWidth/2, (float)screenHeight/2}, Vector2{5, 5}, 8, RED));
+        paddle1 = Paddle(50, screenHeight - 50, 100, 20, 8, BLUE);
+        paddle2 = Paddle(gameAreaWidth - 150, screenHeight - 50, 100, 20, 8, ORANGE);
     }
     
-    // 道具收集
     for (int i = 0; i < (int)powerUpManager.items.size(); i++) {
-        if (CheckCollisionRecs(powerUpManager.items[i].rect, paddleRect)) {
+        if (CheckCollisionRecs(powerUpManager.items[i].rect, rect1) ||
+            CheckCollisionRecs(powerUpManager.items[i].rect, rect2)) {
             PowerUpType type = powerUpManager.items[i].type;
             float duration = (type == POWERUP_EXTEND_PADDLE) ? 10.0f : (type == POWERUP_SLOW_BALL) ? 8.0f : 0.0f;
             float value = (type == POWERUP_EXTEND_PADDLE) ? 1.5f : (type == POWERUP_SLOW_BALL) ? 0.5f : 2.0f;
@@ -150,8 +187,10 @@ void Game::CheckCollisions() {
                 for (int j = 0; j < 2; j++) {
                     float angle = -45 + j * 90;
                     float rad = angle * 3.14159f / 180;
-                    balls.push_back(Ball(Vector2{paddleRect.x + paddleRect.width/2, paddleRect.y - 10},
-                                        Vector2{cos(rad) * 5, -sin(rad) * 5}, 8, RED));
+                    float vx = cos(rad) * 5;
+                    float vy = -sin(rad) * 5;
+                    balls.push_back(Ball(Vector2{rect1.x + rect1.width/2, rect1.y - 10},
+                                        Vector2{vx, vy}, 8, RED));
                 }
             }
             powerUpManager.items.erase(powerUpManager.items.begin() + i);
@@ -160,21 +199,45 @@ void Game::CheckCollisions() {
     }
 }
 
+void Game::CheckGameCompletion() {
+    bool allGone = true;
+    for (const auto& brick : bricks) if (brick.IsActive()) { allGone = false; break; }
+    if (allGone) state = STATE_WIN;
+}
+
 void Game::UpdatePlaying() {
-    paddle.Update(gameAreaWidth);
+    paddle1.Update(gameAreaWidth);
+    paddle2.Update(gameAreaWidth);
     for (auto& ball : balls) ball.Update();
     CheckCollisions();
     ApplyPowerUpEffects();
     powerUpManager.Update(GetFrameTime());
     CheckGameCompletion();
+    UpdateLoading();
 }
 
-void Game::CheckGameCompletion() {
-    bool allGone = true;
-    for (const auto& brick : bricks) if (brick.IsActive()) { allGone = false; break; }
-    if (allGone) {
-        finalScore = score;
-        state = leaderboard.IsHighScore(finalScore) ? STATE_ENTER_NAME : STATE_WIN;
+void Game::UpdateMenu() {
+    if (IsKeyPressed(KEY_ONE) || IsKeyPressed(KEY_KP_1)) {
+        twoPlayerMode = false;
+        state = STATE_PLAYING;
+        lives1 = 3; lives2 = 3; score1 = 0; score2 = 0;
+        balls.clear();
+        balls.push_back(Ball(Vector2{(float)gameAreaWidth/2, (float)screenHeight/2}, Vector2{5, 5}, 8, RED));
+        paddle1 = Paddle(50, screenHeight - 50, 100, 20, 8, BLUE);
+        paddle2 = Paddle(gameAreaWidth - 150, screenHeight - 50, 100, 20, 8, ORANGE);
+        CreateBricks();
+        powerUpManager.Clear();
+    }
+    if (IsKeyPressed(KEY_TWO) || IsKeyPressed(KEY_KP_2)) {
+        twoPlayerMode = true;
+        state = STATE_PLAYING;
+        lives1 = 3; lives2 = 3; score1 = 0; score2 = 0;
+        balls.clear();
+        balls.push_back(Ball(Vector2{(float)gameAreaWidth/2, (float)screenHeight/2}, Vector2{5, 5}, 8, RED));
+        paddle1 = Paddle(50, screenHeight - 50, 100, 20, 8, BLUE);
+        paddle2 = Paddle(gameAreaWidth - 150, screenHeight - 50, 100, 20, 8, ORANGE);
+        CreateBricks();
+        powerUpManager.Clear();
     }
 }
 
@@ -193,11 +256,13 @@ void Game::UpdateEnterName() {
 }
 
 void Game::Update() {
-    if (IsKeyPressed(KEY_R)) InitGame();
+    if (IsKeyPressed(KEY_R) && state == STATE_PLAYING) InitGame();
     if (IsKeyPressed(KEY_P) && state == STATE_PLAYING) state = STATE_PAUSED;
     else if (IsKeyPressed(KEY_P) && state == STATE_PAUSED) state = STATE_PLAYING;
+    if (IsKeyPressed(KEY_L) && !isLoading && state == STATE_PLAYING) StartAsyncLoad();
     
     switch (state) {
+        case STATE_MENU: UpdateMenu(); break;
         case STATE_PLAYING: UpdatePlaying(); break;
         case STATE_ENTER_NAME: UpdateEnterName(); break;
         default: break;
@@ -206,14 +271,40 @@ void Game::Update() {
 
 void Game::DrawPlaying() const {
     for (const auto& ball : balls) ball.Draw();
-    paddle.Draw();
+    paddle1.Draw();
+    paddle2.Draw();
     for (const auto& brick : bricks) brick.Draw();
     powerUpManager.Draw();
 }
 
-void Game::DrawPause() const { DrawText("PAUSED", gameAreaWidth/2-60, screenHeight/2, 30, DARKBLUE); DrawText("Press P", gameAreaWidth/2-40, screenHeight/2+40, 20, DARKGRAY); }
-void Game::DrawGameOver() const { DrawText("GAME OVER", gameAreaWidth/2-70, screenHeight/2-30, 30, RED); DrawText("Press R", gameAreaWidth/2-40, screenHeight/2+20, 20, DARKGRAY); }
-void Game::DrawWin() const { DrawText("YOU WIN!", gameAreaWidth/2-60, screenHeight/2-30, 30, GREEN); DrawText("Press R", gameAreaWidth/2-40, screenHeight/2+20, 20, DARKGRAY); }
+void Game::DrawMenu() const {
+    DrawRectangle(0, 0, screenWidth, screenHeight, Fade(BLACK, 0.85f));
+    DrawText("BRICK BREAKER", gameAreaWidth/2 - 150, 150, 40, YELLOW);
+    DrawText("Select Mode:", gameAreaWidth/2 - 80, 250, 25, WHITE);
+    DrawRectangle(gameAreaWidth/2 - 120, 300, 100, 50, BLUE);
+    DrawText("1P", gameAreaWidth/2 - 80, 315, 20, WHITE);
+    DrawRectangle(gameAreaWidth/2 + 20, 300, 100, 50, ORANGE);
+    DrawText("2P", gameAreaWidth/2 + 60, 315, 20, WHITE);
+    DrawText("Press 1 for Single Player", gameAreaWidth/2 - 120, 400, 16, GRAY);
+    DrawText("Press 2 for Two Players", gameAreaWidth/2 - 100, 430, 16, GRAY);
+}
+
+void Game::DrawPause() const { 
+    DrawText("PAUSED", gameAreaWidth/2-60, screenHeight/2, 30, DARKBLUE); 
+    DrawText("Press P", gameAreaWidth/2-40, screenHeight/2+40, 20, DARKGRAY); 
+}
+
+void Game::DrawGameOver() const { 
+    DrawText("GAME OVER", gameAreaWidth/2-70, screenHeight/2-30, 30, RED); 
+    DrawText(TextFormat("P1: %d  P2: %d", score1, score2), gameAreaWidth/2-100, screenHeight/2+20, 20, DARKGRAY);
+    DrawText("Press R", gameAreaWidth/2-40, screenHeight/2+60, 20, DARKGRAY); 
+}
+
+void Game::DrawWin() const { 
+    DrawText("ALL BRICKS DESTROYED!", gameAreaWidth/2-140, screenHeight/2-30, 25, GREEN); 
+    DrawText(TextFormat("P1: %d  P2: %d", score1, score2), gameAreaWidth/2-100, screenHeight/2+20, 20, YELLOW);
+    DrawText("Press R", gameAreaWidth/2-40, screenHeight/2+60, 20, DARKGRAY); 
+}
 
 void Game::DrawEnterName() const {
     DrawRectangle(0, 0, screenWidth, screenHeight, Fade(BLACK, 0.8f));
@@ -226,18 +317,14 @@ void Game::DrawEnterName() const {
 }
 
 void Game::DrawUI() const {
-    // 左上角信息
-    DrawText(TextFormat("Lives: %d", lives), 10, 10, 20, RED);
-    DrawText(TextFormat("Score: %d", score), 10, 40, 20, DARKGREEN);
-    DrawText("R:Restart P:Pause", 10, 70, 16, DARKGRAY);
-    
-    // 游戏区域边框
+    DrawText(TextFormat("P1 Score: %d", score1), 10, 10, 20, BLUE);
+    DrawText(TextFormat("P1 Lives: %d", lives1), 10, 40, 20, BLUE);
+    DrawText(TextFormat("P2 Score: %d", score2), gameAreaWidth - 150, 10, 20, ORANGE);
+    DrawText(TextFormat("P2 Lives: %d", lives2), gameAreaWidth - 150, 40, 20, ORANGE);
+    DrawText("R:Restart P:Pause L:Load", gameAreaWidth/2 - 120, 10, 16, DARKGRAY);
     DrawRectangleLines(0, 0, gameAreaWidth, screenHeight, DARKGRAY);
-    
-    // 排行榜 - 放在右上角
     leaderboard.Draw(screenWidth - 180, 10, 18, 22);
     
-    // 道具效果显示 - 放在排行榜下方
     int y = 10 + 22 * 8 + 10;
     if (powerUpManager.HasEffect(POWERUP_EXTEND_PADDLE)) { 
         DrawText("Paddle Extended!", screenWidth - 180, y, 14, GREEN); 
@@ -245,23 +332,38 @@ void Game::DrawUI() const {
     }
     if (powerUpManager.HasEffect(POWERUP_SLOW_BALL)) { 
         DrawText("Ball Slowed!", screenWidth - 180, y, 14, BLUE); 
-        y += 20; 
+    }
+    
+    if (isLoading) {
+        float elapsed = GetTime() - loadingStartTime;
+        DrawRectangle(0, 0, screenWidth, screenHeight, Fade(BLACK, 0.7f));
+        DrawText("Loading...", screenWidth/2 - 50, screenHeight/2 - 20, 30, YELLOW);
+        DrawText(TextFormat("%.1f / 3.0 seconds", elapsed), screenWidth/2 - 80, screenHeight/2 + 20, 20, WHITE);
+    }
+    
+    if (loadCompleted && !isLoading && GetTime() - loadCompleteTime < 3) {
+        DrawText("Load Complete!", screenWidth/2 - 70, screenHeight/2 + 60, 20, GREEN);
     }
 }
 
 void Game::Draw() const {
     BeginDrawing();
     ClearBackground(RAYWHITE);
-    DrawUI();
-    DrawPlaying();
+    
     switch (state) {
-        case STATE_PAUSED: DrawPause(); break;
-        case STATE_GAME_OVER: DrawGameOver(); break;
-        case STATE_WIN: DrawWin(); break;
-        case STATE_ENTER_NAME: DrawEnterName(); break;
-        default: break;
+        case STATE_MENU: DrawMenu(); break;
+        case STATE_PLAYING: DrawUI(); DrawPlaying(); break;
+        case STATE_PAUSED: DrawUI(); DrawPlaying(); DrawPause(); break;
+        case STATE_GAME_OVER: DrawUI(); DrawPlaying(); DrawGameOver(); break;
+        case STATE_WIN: DrawUI(); DrawPlaying(); DrawWin(); break;
+        case STATE_ENTER_NAME: DrawUI(); DrawPlaying(); DrawEnterName(); break;
     }
     EndDrawing();
 }
 
-void Game::Run() { while (!WindowShouldClose()) { Update(); Draw(); } }
+void Game::Run() { 
+    while (!WindowShouldClose()) { 
+        Update(); 
+        Draw(); 
+    } 
+}
