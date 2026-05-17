@@ -44,32 +44,83 @@ struct ActivePowerUp {
         : type(t), remainingTime(duration), value(val) {}
 };
 
-// 粒子特效
+// ========== 优化：对象池粒子 ==========
 struct Particle {
     Vector2 pos;
     Vector2 vel;
     Color color;
     float life;
+    bool active;
     
-    Particle(float x, float y, Color col)
-        : pos{x, y}, vel{(float)(rand()%100-50)/20, (float)(rand()%100-50)/20}, color(col), life(20) {}
+    Particle() : pos{0,0}, vel{0,0}, color{0,0,0,0}, life(0), active(false) {}
+    
+    void Init(float x, float y, Color col) {
+        pos = {x, y};
+        vel = {(float)(rand()%100-50)/20, (float)(rand()%100-50)/20};
+        color = col;
+        life = 20;
+        active = true;
+    }
     
     bool Update() {
+        if (!active) return false;
         pos.x += vel.x;
         pos.y += vel.y;
         life -= 1;
-        return life > 0;
+        if (life <= 0) active = false;
+        return active;
     }
     
-    void Draw() const { DrawCircleV(pos, 3, Fade(color, life/20)); }
+    void Draw() const {
+        if (active) {
+            DrawCircleV(pos, 3, Fade(color, life/20));
+        }
+    }
 };
 
-// 道具管理器
+// 粒子对象池
+class ParticlePool {
+private:
+    static const int POOL_SIZE = 200;
+    Particle particles[POOL_SIZE];
+    
+public:
+    void Spawn(float x, float y, Color color) {
+        for (int i = 0; i < POOL_SIZE; i++) {
+            if (!particles[i].active) {
+                particles[i].Init(x, y, color);
+                return;
+            }
+        }
+    }
+    
+    void Update() {
+        for (int i = 0; i < POOL_SIZE; i++) {
+            particles[i].Update();
+        }
+    }
+    
+    void Draw() const {
+        for (int i = 0; i < POOL_SIZE; i++) {
+            if (particles[i].active) {
+                particles[i].Draw();
+            }
+        }
+    }
+    
+    void Clear() {
+        for (int i = 0; i < POOL_SIZE; i++) {
+            particles[i].active = false;
+        }
+    }
+};
+
+// 道具管理器（优化版）
 class PowerUpManager {
 public:
     std::vector<PowerUpItem> items;
     std::vector<ActivePowerUp> effects;
-    std::vector<Particle> particles;
+    ParticlePool particlePool;
     
     void Spawn(float x, float y) {
         int r = rand() % 100;
@@ -80,8 +131,10 @@ public:
         else { type = POWERUP_SLOW_BALL; color = BLUE; }
         
         items.push_back(PowerUpItem(x, y, type, color));
+        
+        // 使用对象池生成粒子
         for (int i = 0; i < 10; i++) {
-            particles.push_back(Particle(x + (rand()%20-10), y + (rand()%20-10), color));
+            particlePool.Spawn(x + (rand()%20-10), y + (rand()%20-10), color);
         }
     }
     
@@ -93,12 +146,9 @@ public:
                 i--;
             }
         }
-        for (int i = 0; i < (int)particles.size(); i++) {
-            if (!particles[i].Update()) {
-                particles.erase(particles.begin() + i);
-                i--;
-            }
-        }
+        
+        particlePool.Update();
+        
         for (int i = 0; i < (int)effects.size(); i++) {
             effects[i].remainingTime -= dt;
             if (effects[i].remainingTime <= 0) {
@@ -109,7 +159,7 @@ public:
     }
     
     void Draw() const {
-        for (const auto& p : particles) p.Draw();
+        particlePool.Draw();
         for (const auto& item : items) item.Draw();
     }
     
@@ -140,7 +190,7 @@ public:
     void Clear() {
         items.clear();
         effects.clear();
-        particles.clear();
+        particlePool.Clear();
     }
 };
 
